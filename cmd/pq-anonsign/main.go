@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/hex"
-	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -33,12 +32,16 @@ func main() {
 	args := os.Args[2:]
 
 	switch cmd {
+	case "init":
+		initCmd(args)
 	case "keygen":
 		keygenCmd(args)
 	case "sign":
 		signCmd(args)
 	case "verify":
 		verifyCmd(args)
+	case "verify-commit":
+		verifyCommitCmd(args)
 	case "check":
 		checkCmd(args)
 	case "install-hook":
@@ -66,6 +69,47 @@ Examples:
   pq-anonsign verify a1b2c3d4e5f6789012345678901234567890abcd <sig> <pk>
   pq-anonsign check --diff "$(git diff HEAD~1)"
   pq-anonsign install-hook`)
+}
+
+func initCmd(args []string) {
+	fs := flag.NewFlagSet("init", flag.ExitOnError)
+	help := fs.Bool("h", false, "Show help")
+	fs.BoolVar(help, "help", false, "Show help")
+	fs.Usage = func() {
+		fmt.Fprintf(fs.Output(), "Usage: pq-anonsign init\n\nGenerates persistent seeds, saves them to ~/.pq-anonsign/identity.key,\nand adds the derived public key to ~/.pq-anonsign/trusted.\n\nRun once per user/machine.\n")
+	}
+	fs.Parse(args)
+
+	if *help {
+		fs.Usage()
+		os.Exit(0)
+	}
+
+	seeds, err := anonsign.GenerateSeeds()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error generating seeds: %v\n", err)
+		os.Exit(1)
+	}
+
+	if err := anonsign.SaveIdentity(seeds); err != nil {
+		fmt.Fprintf(os.Stderr, "Error saving identity: %v\n", err)
+		os.Exit(1)
+	}
+
+	pub, err := anonsign.PublicKeyFromSeeds(seeds)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error deriving public key: %v\n", err)
+		os.Exit(1)
+	}
+
+	if err := anonsign.AddTrusted(pub); err != nil {
+		fmt.Fprintf(os.Stderr, "Error adding to trust list: %v\n", err)
+		os.Exit(1)
+	}
+
+	fmt.Println("Identity initialized.")
+	fmt.Println("Public key (share with peers to add to their trusted lists):")
+	fmt.Println(hex.EncodeToString(pub))
 }
 
 func keygenCmd(args []string) {
@@ -99,88 +143,236 @@ func keygenCmd(args []string) {
 }
 
 func signCmd(args []string) {
-	fs := flag.NewFlagSet("sign", flag.ExitOnError)
-	pubKeyHex := fs.String("pubkey", "", "Public key (hex) - for verification output")
-	treeHash := fs.String("tree", "", "Tree hash (hex) - defaults to git write-tree")
-	parentHash := fs.String("parent", "", "Parent commit hash (hex) - defaults to HEAD")
-	help := fs.Bool("h", false, "Show help")
-	fs.BoolVar(help, "help", false, "Show help")
-	fs.Usage = func() {
-		fmt.Fprintf(fs.Output(), "Usage: pq-anonsign sign [-tree <tree-hash>] [-parent <parent-hash>] [-pubkey <hex>]\n\nSigns a commit using the tree hash + parent hash (what git will commit).\nIf -tree or -parent not provided, runs git write-tree and git rev-parse HEAD.\nOutputs the signature (hex) to stdout.\n\nOptions:\n")
-		fs.PrintDefaults()
-	}
-	fs.Parse(args)
+    fs := flag.NewFlagSet("sign", flag.ExitOnError)
+    pubKeyHex := fs.String("pubkey", "", "Public key (hex) - for verification output")
+    treeHash := fs.String("tree", "", "Tree hash (hex) - defaults to git write-tree")
+    parentHash := fs.String("parent", "", "Parent commit hash (hex) - defaults to HEAD")
+    parentsList := fs.String("parents", "", "Comma-separated parent hashes (overrides -parent)")
+    message := fs.String("message", "", "Commit message body (without pq-anonsign-* trailers)")
+    messageFile := fs.String("message-file", "", "Path to file with commit message (overrides -message)")
+    help := fs.Bool("h", false, "Show help")
+    fs.BoolVar(help, "help", false, "Show help")
+    fs.Usage = func() {
+        fmt.Fprintf(fs.Output(), "Usage: pq-anonsign sign [options]\n\nSigns a v1.1 payload (tree + parents + message) using persistent identity.\nOutputs the signature (hex) to stdout.\n\nOptions:\n")
+        fs.PrintDefaults()
+    }
+    fs.Parse(args)
 
-	if *help {
-		fs.Usage()
-		os.Exit(0)
-	}
+    if *help {
+        fs.Usage()
+        os.Exit(0)
+    }
 
-	// Get tree hash
-	var th string
-	if *treeHash != "" {
-		th = *treeHash
-	} else {
-		// Run git write-tree
-		cmd := exec.Command("git", "write-tree")
-		out, err := cmd.Output()
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error getting tree hash: %v\n", err)
-			os.Exit(1)
-		}
-		th = strings.TrimSpace(string(out))
-	}
+    var th string
+    if *treeHash != "" {
+        th = *treeHash
+    } else {
+        cmd := exec.Command("git", "write-tree")
+        out, err := cmd.Output()
+        if err != nil {
+            fmt.Fprintf(os.Stderr, "Error getting tree hash: %v\n", err)
+            os.Exit(1)
+        }
+        th = strings.TrimSpace(string(out))
+    }
 
-	// Get parent hash
-	var ph string
-	if *parentHash != "" {
-		ph = *parentHash
-	} else {
-		// Run git rev-parse HEAD
-		cmd := exec.Command("git", "rev-parse", "HEAD")
-		out, err := cmd.Output()
-		if err != nil {
-			// No parent (initial commit)
-			ph = "0000000000000000000000000000000000000000"
-		} else {
-			ph = strings.TrimSpace(string(out))
-		}
-	}
+    var parents []string
+    if *parentsList != "" {
+        for _, p := range strings.Split(*parentsList, ",") {
+            p = strings.TrimSpace(p)
+            if p != "" {
+                parents = append(parents, p)
+            }
+        }
+    } else if *parentHash != "" {
+        parents = []string{*parentHash}
+    } else {
+        cmd := exec.Command("git", "rev-parse", "-q", "--verify", "HEAD")
+        out, err := cmd.Output()
+        if err != nil {
+            parents = []string{"0000000000000000000000000000000000000000"}
+        } else {
+            parents = []string{strings.TrimSpace(string(out))}
+        }
+    }
 
-	// The canonical commit hash for signing is tree hash + parent hash
-	commitHash := th + "\n" + ph
+    var msgBody []byte
+    if *messageFile != "" {
+        data, err := os.ReadFile(*messageFile)
+        if err != nil {
+            fmt.Fprintf(os.Stderr, "Error reading message file: %v\n", err)
+            os.Exit(1)
+        }
+        msgBody = []byte(anonsign.StripTrailers(string(data)))
+    } else if *message != "" {
+        msgBody = []byte(*message)
+    }
 
-	// In production, the ephemeral keypair would be retrieved from secure memory
-	// For now, generate a new one (demo purposes)
-	kp, err := anonsign.GenerateEphemeralKeyPair(5 * 60 * 1000000000)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error generating keypair: %v\n", err)
-		os.Exit(1)
-	}
-	defer kp.Zeroize()
+    payload := anonsign.Payload{
+        Tree:    th,
+        Parents: parents,
+        Message: msgBody,
+    }
 
-	sig, err := anonsign.SignCommit([]byte(commitHash), kp)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error signing: %v\n", err)
-		os.Exit(1)
-	}
+    seeds, err := anonsign.LoadIdentity()
+    if err != nil {
+        fmt.Fprintf(os.Stderr, "Error loading identity: %v\n", err)
+        os.Exit(1)
+    }
+    defer func() {
+        for i := range seeds.Ed {
+            seeds.Ed[i] = 0
+        }
+        for i := range seeds.ML {
+            seeds.ML[i] = 0
+        }
+    }()
 
-	fmt.Println(hex.EncodeToString(sig))
+    sig, err := anonsign.SignPayloadWithSeeds(payload, seeds)
+    if err != nil {
+        fmt.Fprintf(os.Stderr, "Error signing: %v\n", err)
+        os.Exit(1)
+    }
 
-	if *pubKeyHex == "" {
-		pubKey := kp.MarshalPublicKey()
-		fmt.Println("pq-anonsign-pub:", hex.EncodeToString(pubKey))
-	}
+    fmt.Println(hex.EncodeToString(sig))
+
+    if *pubKeyHex == "" {
+        pubKey, err := anonsign.PublicKeyFromSeeds(seeds)
+        if err != nil {
+            fmt.Fprintf(os.Stderr, "Error deriving public key: %v\n", err)
+            os.Exit(1)
+        }
+        fmt.Println("pq-anonsign-pub:", hex.EncodeToString(pubKey))
+    }
 }
 
 func verifyCmd(args []string) {
-	fs := flag.NewFlagSet("verify", flag.ExitOnError)
-	treeHash := fs.String("tree", "", "Tree hash (hex) - defaults to git write-tree")
-	parentHash := fs.String("parent", "", "Parent commit hash (hex) - defaults to HEAD")
+    fs := flag.NewFlagSet("verify", flag.ExitOnError)
+    treeHash := fs.String("tree", "", "Tree hash (hex) - defaults to git write-tree")
+    parentHash := fs.String("parent", "", "Parent commit hash (hex) - defaults to HEAD")
+    parentsList := fs.String("parents", "", "Comma-separated parent hashes (overrides -parent)")
+    message := fs.String("message", "", "Commit message body (without pq-anonsign-* trailers)")
+    messageFile := fs.String("message-file", "", "Path to file with commit message (overrides -message)")
+    help := fs.Bool("h", false, "Show help")
+    fs.BoolVar(help, "help", false, "Show help")
+    fs.Usage = func() {
+        fmt.Fprintf(fs.Output(), "Usage: pq-anonsign verify [options] <signature-hex> <pubkey-hex>\n\nVerifies a v1.1 signature against tree + parents + message.\n\nOptions:\n")
+        fs.PrintDefaults()
+    }
+    fs.Parse(args)
+
+    if *help {
+        fs.Usage()
+        os.Exit(0)
+    }
+
+    if fs.NArg() < 2 {
+        fs.Usage()
+        os.Exit(1)
+    }
+
+    var th string
+    if *treeHash != "" {
+        th = *treeHash
+    } else {
+        cmd := exec.Command("git", "write-tree")
+        out, err := cmd.Output()
+        if err != nil {
+            fmt.Fprintf(os.Stderr, "Error getting tree hash: %v\n", err)
+            os.Exit(1)
+        }
+        th = strings.TrimSpace(string(out))
+    }
+
+    var parents []string
+    if *parentsList != "" {
+        for _, p := range strings.Split(*parentsList, ",") {
+            p = strings.TrimSpace(p)
+            if p != "" {
+                parents = append(parents, p)
+            }
+        }
+    } else if *parentHash != "" {
+        parents = []string{*parentHash}
+    } else {
+        cmd := exec.Command("git", "rev-parse", "-q", "--verify", "HEAD")
+        out, err := cmd.Output()
+        if err != nil {
+            parents = []string{"0000000000000000000000000000000000000000"}
+        } else {
+            parents = []string{strings.TrimSpace(string(out))}
+        }
+    }
+
+    var msgBody []byte
+    if *messageFile != "" {
+        data, err := os.ReadFile(*messageFile)
+        if err != nil {
+            fmt.Fprintf(os.Stderr, "Error reading message file: %v\n", err)
+            os.Exit(1)
+        }
+        content := string(data)
+        sigCount := 0
+        pubCount := 0
+        for _, l := range strings.Split(content, "\n") {
+            if strings.HasPrefix(l, "pq-anonsign-sig:") {
+                sigCount++
+            }
+            if strings.HasPrefix(l, "pq-anonsign-pub:") {
+                pubCount++
+            }
+        }
+        if sigCount > 1 || pubCount > 1 {
+            fmt.Fprintf(os.Stderr, "ERROR: duplicate pq-anonsign trailers (sig=%d pub=%d)\n", sigCount, pubCount)
+            os.Exit(1)
+        }
+        msgBody = []byte(anonsign.StripTrailers(content))
+    } else if *message != "" {
+        msgBody = []byte(*message)
+    }
+
+    sigHex := fs.Arg(0)
+    pubKeyHex := fs.Arg(1)
+
+    sigBytes, err := hex.DecodeString(sigHex)
+    if err != nil {
+        fmt.Fprintf(os.Stderr, "Invalid signature hex: %v\n", err)
+        os.Exit(1)
+    }
+
+    pubKeyBytes, err := hex.DecodeString(pubKeyHex)
+    if err != nil {
+        fmt.Fprintf(os.Stderr, "Invalid public key hex: %v\n", err)
+        os.Exit(1)
+    }
+
+    trusted, err := anonsign.LoadTrusted()
+    if err != nil {
+        fmt.Fprintf(os.Stderr, "Error loading trust list: %v\n", err)
+        os.Exit(1)
+    }
+
+    payload := anonsign.Payload{
+        Tree:    th,
+        Parents: parents,
+        Message: msgBody,
+    }
+
+    if !anonsign.VerifyPayloadTrusted(payload, sigBytes, pubKeyBytes, trusted) {
+        fmt.Fprintf(os.Stderr, "ERROR: Invalid signature\n")
+        os.Exit(1)
+    }
+
+    fmt.Println("OK: Valid post-quantum signature")
+}
+
+func verifyCommitCmd(args []string) {
+	fs := flag.NewFlagSet("verify-commit", flag.ExitOnError)
+	repo := fs.String("repo", ".", "Repository path")
 	help := fs.Bool("h", false, "Show help")
 	fs.BoolVar(help, "help", false, "Show help")
 	fs.Usage = func() {
-		fmt.Fprintf(fs.Output(), "Usage: pq-anonsign verify [-tree <tree-hash>] [-parent <parent-hash>] <signature-hex> <pubkey-hex>\n\nVerifies a post-quantum signature against tree+parent hash.\nIf -tree or -parent not provided, runs git write-tree and git rev-parse HEAD.\n\nOptions:\n")
+		fmt.Fprintf(fs.Output(), "Usage: pq-anonsign verify-commit [options] <commit-oid>\n\nVerifies a commit object's v1.1 signature against the trust list.\nReads the commit object via git cat-file. Fail-closed on any error.\n\nOptions:\n")
 		fs.PrintDefaults()
 	}
 	fs.Parse(args)
@@ -190,69 +382,32 @@ func verifyCmd(args []string) {
 		os.Exit(0)
 	}
 
-	if fs.NArg() < 2 {
+	if fs.NArg() < 1 {
 		fs.Usage()
 		os.Exit(1)
 	}
 
-	// Get tree hash
-	var th string
-	if *treeHash != "" {
-		th = *treeHash
-	} else {
-		cmd := exec.Command("git", "write-tree")
-		out, err := cmd.Output()
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error getting tree hash: %v\n", err)
-			os.Exit(1)
-		}
-		th = strings.TrimSpace(string(out))
-	}
+	oid := fs.Arg(0)
 
-	// Get parent hash
-	var ph string
-	if *parentHash != "" {
-		ph = *parentHash
-	} else {
-		cmd := exec.Command("git", "rev-parse", "HEAD")
-		out, err := cmd.Output()
-		if err != nil {
-			ph = "0000000000000000000000000000000000000000"
-		} else {
-			ph = strings.TrimSpace(string(out))
-		}
-	}
-
-	commitHash := th + "\n" + ph
-
-	sigHex := fs.Arg(0)
-	pubKeyHex := fs.Arg(1)
-
-	sigBytes, err := hex.DecodeString(sigHex)
+	trusted, err := anonsign.LoadTrusted()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Invalid signature hex: %v\n", err)
+		fmt.Fprintf(os.Stderr, "Error loading trust list: %v\n", err)
 		os.Exit(1)
 	}
 
-	pubKeyBytes, err := hex.DecodeString(pubKeyHex)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Invalid public key hex: %v\n", err)
+	if err := githook.VerifyCommitObject(*repo, oid, trusted); err != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: %v\n", err)
 		os.Exit(1)
 	}
 
-	valid := anonsign.VerifyCommitSignature([]byte(commitHash), sigBytes, pubKeyBytes)
-	if !valid {
-		fmt.Fprintf(os.Stderr, "ERROR: Invalid signature\n")
-		os.Exit(1)
-	}
-
-	fmt.Println("OK: Valid post-quantum signature")
+	fmt.Printf("OK: commit %s verified\n", oid)
 }
 
 func checkCmd(args []string) {
 	fs := flag.NewFlagSet("check", flag.ExitOnError)
 	diff := fs.String("diff", "", "Git diff to analyze")
 	aiURL := fs.String("ai-url", "http://localhost:3001", "AI verification endpoint")
+	skipAI := fs.Bool("skip-ai", false, "Skip AI verification (static scan only)")
 	help := fs.Bool("h", false, "Show help")
 	fs.BoolVar(help, "help", false, "Show help")
 	fs.Usage = func() {
@@ -291,20 +446,23 @@ func checkCmd(args []string) {
 		os.Exit(1)
 	}
 
-	// Run AI verification with 25s timeout and fallback
+	if *skipAI {
+		fmt.Fprintln(os.Stderr, "WARNING: AI verification skipped (--skip-ai). Static scan only.")
+		fmt.Println("\nAll checks passed (static only).")
+		return
+	}
+
+	// Run AI verification - FAIL-CLOSED on any error
 	passed, reason, err := aiverify.VerifyDiffWithAI(*diff, *aiURL, 25*time.Second)
 	if err != nil {
-		if errors.Is(err, aiverify.ErrAIServiceUnavailable) {
-			fmt.Fprintf(os.Stderr, "WARNING: AI service unavailable, falling back to static scanner only: %v\n", err)
-		} else {
-			fmt.Fprintf(os.Stderr, "AI verification error: %v\n", err)
-		}
-	} else if !passed {
+		fmt.Fprintf(os.Stderr, "ERROR: AI verification failed (fail-closed): %v\n", err)
+		os.Exit(1)
+	}
+	if !passed {
 		fmt.Fprintf(os.Stderr, "\nERROR: AI verification failed: %s\n", reason)
 		os.Exit(1)
-	} else {
-		fmt.Println("AI verification:", reason)
 	}
+	fmt.Println("AI verification:", reason)
 
 	fmt.Println("\nAll checks passed.")
 }
@@ -312,6 +470,7 @@ func checkCmd(args []string) {
 func installHookCmd(args []string) {
 	fs := flag.NewFlagSet("install-hook", flag.ExitOnError)
 	repo := fs.String("repo", ".", "Repository root path")
+	bare := fs.Bool("bare", false, "Install server-side pre-receive hook (for bare repos)")
 	help := fs.Bool("h", false, "Show help")
 	fs.BoolVar(help, "help", false, "Show help")
 	fs.Usage = func() {
@@ -323,6 +482,15 @@ func installHookCmd(args []string) {
 	if *help {
 		fs.Usage()
 		os.Exit(0)
+	}
+
+	if *bare {
+		if err := githook.InstallPreReceive(*repo); err != nil {
+			fmt.Fprintf(os.Stderr, "Error installing pre-receive hook: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Println("Server-side pre-receive hook installed successfully.")
+		return
 	}
 
 	err := githook.Install(*repo)

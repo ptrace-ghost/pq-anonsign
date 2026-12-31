@@ -1,6 +1,7 @@
 package aiverify
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,9 +17,17 @@ func TestAIVerifyCallsEndpoint(t *testing.T) {
 		if r.Method != "POST" {
 			t.Errorf("wrong method: %s", r.Method)
 		}
+		// Lire le body pour extraire le nonce (format: "PASS <nonce>")
+		body, _ := io.ReadAll(r.Body)
+		nonce := extractNonce(string(body))
+		if nonce == "" {
+			t.Errorf("no nonce found in request")
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(200)
-		w.Write([]byte(`{"choices":[{"message":{"content":"PASS: clean diff"}}]}`))
+		// Répondre exactement "PASS <nonce>"
+		resp := `{"choices":[{"message":{"content":"PASS ` + nonce + `"}}]}`
+		w.Write([]byte(resp))
 	}))
 	defer server.Close()
 
@@ -29,9 +38,24 @@ func TestAIVerifyCallsEndpoint(t *testing.T) {
 	if !passed {
 		t.Errorf("expected pass: %s", reason)
 	}
-	if !strings.Contains(reason, "PASS") {
-		t.Errorf("expected PASS in reason: %s", reason)
+}
+
+// extractNonce extrait le nonce du prompt utilisateur (format: "PASS <nonce>").
+func extractNonce(body string) string {
+	// Le prompt contient: `- "PASS <nonce>" if the diff is safe`
+	// On cherche le motif "PASS <64 hex chars>"
+	const marker = `"PASS `
+	idx := strings.Index(body, marker)
+	if idx < 0 {
+		return ""
 	}
+	rest := body[idx+len(marker):]
+	// Prendre jusqu'à la prochaine quote
+	end := strings.IndexAny(rest, `"\`)
+	if end < 0 {
+		return ""
+	}
+	return rest[:end]
 }
 
 func TestAIVerifyHandlesFailure(t *testing.T) {

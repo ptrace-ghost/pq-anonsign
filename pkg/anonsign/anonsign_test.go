@@ -28,10 +28,12 @@ func TestHybridSignVerify(t *testing.T) {
 		t.Errorf("keypair expected to be zeroed")
 	}
 
-	// Test expiration
-	expiredKP, _ := GenerateEphemeralKeyPair(-1 * time.Second)
-	if !expiredKP.IsExpired() {
-		t.Errorf("expired keypair should report expired")
+	// Test expiration: ttl <= 0 must be REJECTED (not return a nil-key pair)
+	if _, err := GenerateEphemeralKeyPair(-1 * time.Second); err == nil {
+		t.Errorf("expected error for negative ttl, got nil")
+	}
+	if _, err := GenerateEphemeralKeyPair(0); err == nil {
+		t.Errorf("expected error for zero ttl, got nil")
 	}
 }
 

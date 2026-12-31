@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"runtime"
+	"sync"
 	"time"
 
 	"github.com/cloudflare/circl/sign/mldsa/mldsa44"
@@ -30,6 +31,7 @@ var (
 )
 
 type EphemeralKeyPair struct {
+	mu           sync.Mutex
 	ed25519Priv  ed25519.PrivateKey
 	mldsa44Priv  *mldsa44.PrivateKey
 	ed25519Pub   ed25519.PublicKey
@@ -41,13 +43,7 @@ type EphemeralKeyPair struct {
 
 func GenerateEphemeralKeyPair(ttl time.Duration) (*EphemeralKeyPair, error) {
 	if ttl <= 0 {
-		// Return a pre-expired keypair for testing
-		kp := &EphemeralKeyPair{
-			createdAt: time.Now().Add(-ttl).UnixNano(),
-			ttlNanos:  ttl.Nanoseconds(),
-			zeroed:    false,
-		}
-		return kp, nil
+		return nil, errors.New("ttl must be positive")
 	}
 
 	// Generate Ed25519 keypair
@@ -81,6 +77,8 @@ func GenerateEphemeralKeyPair(ttl time.Duration) (*EphemeralKeyPair, error) {
 }
 
 func (kp *EphemeralKeyPair) IsExpired() bool {
+	kp.mu.Lock()
+	defer kp.mu.Unlock()
 	if kp.ttlNanos <= 0 {
 		return true
 	}
@@ -89,14 +87,21 @@ func (kp *EphemeralKeyPair) IsExpired() bool {
 }
 
 func (kp *EphemeralKeyPair) IsZeroed() bool {
+	kp.mu.Lock()
+	defer kp.mu.Unlock()
 	return kp.zeroed
 }
 
 func (kp *EphemeralKeyPair) Zeroize() {
+	kp.mu.Lock()
+	defer kp.mu.Unlock()
 	if kp.zeroed {
 		return
 	}
 	zeroizePrivateKeyBytes(kp.ed25519Priv, kp.mldsa44Priv)
+	// Also nil out public key references (not secret, but frees memory)
+	kp.ed25519Pub = nil
+	kp.mldsa44Pub = nil
 	kp.ed25519Priv = nil
 	kp.mldsa44Priv = nil
 	kp.zeroed = true
@@ -104,6 +109,11 @@ func (kp *EphemeralKeyPair) Zeroize() {
 }
 
 func (kp *EphemeralKeyPair) MarshalPublicKey() []byte {
+	kp.mu.Lock()
+	defer kp.mu.Unlock()
+	if kp.zeroed || kp.ed25519Pub == nil || kp.mldsa44Pub == nil {
+		return nil
+	}
 	pub := make([]byte, hybridPubSize)
 	copy(pub[0:ed25519PubSize], kp.ed25519Pub)
 	copy(pub[ed25519PubSize:], kp.mldsa44Pub.Bytes())
@@ -111,11 +121,16 @@ func (kp *EphemeralKeyPair) MarshalPublicKey() []byte {
 }
 
 func SignCommit(commitHash []byte, kp *EphemeralKeyPair) ([]byte, error) {
+	kp.mu.Lock()
+	defer kp.mu.Unlock()
 	if kp.zeroed {
 		return nil, ErrKeyZeroed
 	}
-	if kp.IsExpired() {
+	if kp.ttlNanos <= 0 || time.Now().UnixNano() > kp.createdAt+kp.ttlNanos {
 		return nil, ErrKeyExpired
+	}
+	if kp.ed25519Priv == nil || kp.mldsa44Priv == nil {
+		return nil, errors.New("keypair has nil private keys")
 	}
 
 	// Sign with Ed25519
@@ -193,7 +208,8 @@ func zeroizePrivateKeyBytes(ed25519Priv ed25519.PrivateKey, mldsa44Priv *mldsa44
 		secureZeroBytes(ed25519Priv)
 	}
 	if mldsa44Priv != nil {
-		privBytes := mldsa44Priv.Bytes()
-		secureZeroBytes(privBytes)
+		// mldsa44Priv.Bytes() returns a COPY - zeroizing it does NOT clear the original.
+		// Overwrite the struct itself to actually clear the key material.
+		*mldsa44Priv = mldsa44.PrivateKey{}
 	}
 }

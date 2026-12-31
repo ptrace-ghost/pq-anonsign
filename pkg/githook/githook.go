@@ -1,8 +1,11 @@
 package githook
 
 import (
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"text/template"
 )
 
@@ -35,7 +38,7 @@ if [ -z "$tree_hash" ]; then
 fi
 
 # Get parent commit hash (HEAD)
-parent_hash=$(git rev-parse HEAD 2>/dev/null || echo "0000000000000000000000000000000000000000")
+parent_hash=$(git rev-parse -q --verify HEAD 2>/dev/null || echo "0000000000000000000000000000000000000000")
 
 # Verify signature using pq-anonsign binary with tree+parent
 if ! command -v pq-anonsign >/dev/null 2>&1; then
@@ -43,7 +46,7 @@ if ! command -v pq-anonsign >/dev/null 2>&1; then
     exit 1
 fi
 
-pq-anonsign verify -tree "$tree_hash" -parent "$parent_hash" "$sig" "$pubkey" || {
+pq-anonsign verify -tree "$tree_hash" -parent "$parent_hash" -message-file "$commit_msg_file" -- "$sig" "$pubkey" || {
     echo "ERROR: Invalid post-quantum signature" >&2
     exit 1
 }
@@ -62,17 +65,25 @@ if ! command -v pq-anonsign >/dev/null 2>&1; then
     exit 0
 fi
 
-# Get the merge diff - use the actual merge base for accuracy
-merge_base=$(git merge-base HEAD MERGE_HEAD 2>/dev/null)
-if [ -z "$merge_base" ]; then
-    echo "WARNING: Could not determine merge base, using HEAD...MERGE_HEAD" >&2
-    merge_diff=$(git diff HEAD...MERGE_HEAD 2>/dev/null)
-else
-    merge_diff=$(git diff "$merge_base"...MERGE_HEAD 2>/dev/null)
-fi
+# pre-merge-commit runs BEFORE MERGE_HEAD is written, so we cannot use HEAD...MERGE_HEAD.
+# Instead, scan the staged index, which already contains the merge result.
+merge_diff=$(git diff --cached --text --no-ext-diff --no-textconv --no-color --ignore-submodules=none 2>/dev/null)
 
 if [ -z "$merge_diff" ]; then
-    exit 0
+    echo "ERROR: pre-merge-commit: empty diff (expected merge result in index)" >&2
+    exit 1
+fi
+
+# Refuse oversized diffs (>2 MiB)
+if [ ${#merge_diff} -gt 2097152 ]; then
+    echo "ERROR: pre-merge-commit: diff too large (>2MiB)" >&2
+    exit 1
+fi
+
+# Refuse submodule changes without manual review
+if echo "$merge_diff" | grep -qE '^[+-]Subproject commit'; then
+    echo "ERROR: pre-merge-commit: submodule change requires manual review" >&2
+    exit 1
 fi
 
 # Run static scanner + AI verification
@@ -86,46 +97,38 @@ exit 0
 `
 
 func Install(repoRoot string) error {
-	hooksDir := filepath.Join(repoRoot, ".git", "hooks")
-	if err := os.MkdirAll(hooksDir, 0755); err != nil {
+	// Resolve hooks dir via git (handles worktrees, core.hooksPath, submodules)
+	cmd := exec.Command("git", "-C", repoRoot, "rev-parse", "--path-format=absolute", "--git-path", "hooks")
+	out, err := cmd.Output()
+	if err != nil {
+		return fmt.Errorf("resolve hooks dir: %w", err)
+	}
+	hooksDir := strings.TrimSpace(string(out))
+	if err := os.MkdirAll(hooksDir, 0o755); err != nil {
 		return err
 	}
 
-	// Write commit-msg hook
-	commitMsgPath := filepath.Join(hooksDir, "commit-msg")
-	tmpl, err := template.New("commit-msg").Parse(commitMsgHookTmpl)
-	if err != nil {
+	if err := writeHookFile(hooksDir, "commit-msg", commitMsgHookTmpl); err != nil {
 		return err
 	}
-	f, err := os.Create(commitMsgPath)
-	if err != nil {
+	if err := writeHookFile(hooksDir, "pre-merge-commit", preMergeCommitHookTmpl); err != nil {
 		return err
 	}
-	defer f.Close()
-	if err := tmpl.Execute(f, nil); err != nil {
-		return err
-	}
-	if err := os.Chmod(commitMsgPath, 0755); err != nil {
-		return err
-	}
-
-	// Write pre-merge-commit hook
-	preMergePath := filepath.Join(hooksDir, "pre-merge-commit")
-	tmpl, err = template.New("pre-merge-commit").Parse(preMergeCommitHookTmpl)
-	if err != nil {
-		return err
-	}
-	f, err = os.Create(preMergePath)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	if err := tmpl.Execute(f, nil); err != nil {
-		return err
-	}
-	if err := os.Chmod(preMergePath, 0755); err != nil {
-		return err
-	}
-
 	return nil
+}
+
+// writeHookFile creates the hook file with O_EXCL (refuses to overwrite an
+// existing hook). This prevents silently clobbering another tool's hook.
+func writeHookFile(dir, name, tmplSrc string) error {
+	path := filepath.Join(dir, name)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o755)
+	if err != nil {
+		return fmt.Errorf("create %s (refusing to overwrite existing hook): %w", path, err)
+	}
+	defer f.Close()
+	tmpl, err := template.New(name).Parse(tmplSrc)
+	if err != nil {
+		return err
+	}
+	return tmpl.Execute(f, nil)
 }
