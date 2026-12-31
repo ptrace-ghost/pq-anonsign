@@ -1,169 +1,250 @@
 # PQ-AnonSign
 
-**Hybrid Post-Quantum Anonymous Git Commit Signing**
+**Hybrid Post-Quantum Signed Git Commits with Server-Side Enforcement**
 
-PQ-AnonSign provides hybrid post-quantum cryptographic signing for Git commits using **Ed25519 + ML-DSA-44** (via Cloudflare's CIRCL library), with ephemeral keys, memory zeroization, and integrated security scanning.
+PQ-AnonSign secures Git workflows with hybrid post-quantum cryptography
+(**Ed25519 + ML-DSA-44**, via Cloudflare CIRCL), persistent identity keys,
+a per-machine trust list, and a server-side `pre-receive` gate that rejects
+any unsigned or tampered commit - regardless of what happened on the client.
 
-## Features
+> **Honest scope:** This is a hardening tool for git-based supply chains.
+> It is *not* an anonymity system, it does not sign author/committer metadata
+> (only tree + parents + message), and the zeroization is best-effort.
+> See "Threat model & limits" below.
 
-- **Hybrid Post-Quantum Signatures**: Ed25519 (classical) + ML-DSA-44 (NIST PQC standard) for defense in depth
-- **Ephemeral Keys**: 5-minute TTL with automatic expiration and explicit memory zeroization
-- **Git Hook Integration**: `commit-msg` and `pre-merge-commit` hooks verify actual committed content
-- **Security Scanning**: Static analysis detects secrets, SQL injection, command injection, path traversal
-- **AI Verification** (optional): Local LLM endpoint verification with 25s timeout and graceful fallback
-- **Zero Disk Persistence**: Private keys never touch disk; kept in memory only
+## What it protects against
+
+| Threat | Mitigation |
+|---|---|
+| Unsigned commits pushed to remote | Server-side `pre-receive` rejects them |
+| `git commit --no-verify` / hook deletion | Server-side gate cannot be bypassed |
+| Modifying a commit message after signing | Message is part of the signed payload |
+| Cloning a repo without local hooks | `pre-receive` runs on the remote |
+| Signing with an attacker's own key | Trust list rejects unknown public keys |
+| Forging a signature (tampered bytes) | Hybrid Ed25519 + ML-DSA-44 verification |
+| Duplicate/conflicting trailers | Exactly one `sig` + one `pub` trailer required |
+| Secret leakage in commits or merges | Static scanner + AI verification (fail-closed) |
+| Prompt injection in AI review | Per-request nonce; malformed reply = reject |
+
+## What it does NOT do
+
+- **No anonymity.** Author and committer name/email are not signed and not hidden.
+- **No content confidentiality.** The scanner is regex-based (plus base64 decoding) -
+  advanced obfuscation (XOR, split across lines) is *not* detected.
+  For that, use `gitleaks` alongside.
+- **Zeroization is best-effort.** Go and its dependencies may retain copies of
+  key material; `Zeroize()` clears owned slices and overwrites the ML-DSA
+  private key struct but is not a hardware-enforced guarantee.
+- **Does not sign author/committer metadata.** The v1.1 payload covers
+  `tree`, `parents`, and the commit `message` body (without trailers).
+  For full-object signatures, wrap with `gpg.program` or wait for v2.
+- **Not hardened against a compromised server.** If the remote admin
+  controls the hooks, they can bypass anything.
 
 ## Installation
 
-```bash
+~~~bash
 go build -ldflags="-s -w" -o ~/bin/pq-anonsign ./cmd/pq-anonsign
 export PATH=$PATH:~/bin
-```
+~~~
 
-## Quick Start
+Requires **Go 1.26.12+** (needed for stdlib security fixes verified by
+`govulncheck`).
 
-```bash
-# 1. Install git hooks in your repository
+## Quick start (client + server)
+
+### 1. One-time identity setup (per machine)
+
+~~~bash
+pq-anonsign init
+~~~
+
+This:
+- generates random Ed25519 + ML-DSA-44 seeds
+- writes them to `~/.pq-anonsign/identity.key` (chmod 600)
+- appends the derived public key to `~/.pq-anonsign/trusted`
+
+The environment variable `PQ_ANONSIGN_SEED` (format `ed_hex:ml_hex`)
+overrides the file for CI use.
+
+### 2. Install client-side hooks (per repository)
+
+~~~bash
 cd your-repo
 pq-anonsign install-hook
+~~~
 
-# 2. Stage changes and sign the commit
+Installs `.git/hooks/commit-msg` and `.git/hooks/pre-merge-commit`.
+Existing hooks are **not overwritten** (`O_EXCL`): if a hook already exists,
+installation fails loudly.
+
+### 3. Sign and commit
+
+~~~bash
 git add .
-pq-anonsign sign
-# Outputs signature and public key
+msg="feat: add login"
 
-# 3. Add signature to commit message and commit
-git commit -m "Your commit message
+# Sign the actual payload (tree + parent + message)
+sig=$(pq-anonsign sign -message-file <(printf "%s\n" "$msg") | head -1)
+pub=$(pq-anonsign sign -message-file <(printf "%s\n" "$msg") | tail -1 \
+      | sed 's/^pq-anonsign-pub: //')
 
-pq-anonsign-sig: <signature-from-step-2>
-pq-anonsign-pub: <public-key-from-step-2>
-"
-```
+git commit -m "$msg
 
-The `commit-msg` hook automatically verifies the signature against the **actual staged tree content** — any modification after signing will be rejected.
+pq-anonsign-sig: $sig
+pq-anonsign-pub: $pub"
+~~~
+
+The `commit-msg` hook re-derives `git write-tree` + `git rev-parse -q --verify HEAD`
+and verifies the signature against the **actual staged content**.
+
+### 4. Share your public key with peers / CI
+
+Send the hex line printed by `pq-anonsign init` to whoever runs the
+server-side gate (or add it to your CI's `PQ_ANONSIGN_TRUSTED` env var).
+
+### 5. Enable server-side enforcement (bare repos / servers)
+
+~~~bash
+pq-anonsign install-hook --bare --repo /srv/git/your-repo.git
+~~~
+
+Installs `pre-receive`. On every push, it:
+- walks `git rev-list <new> --not --all`
+- for each new commit: reads the object via `git cat-file --no-replace-objects`
+- **fails closed** on any `gpgsig` / `mergetag` header (prevents trailer smuggling)
+- requires exactly **one** `pq-anonsign-sig` + **one** `pq-anonsign-pub` trailer
+- verifies the v1.1 signature against the trust list
+- verifies the public key is in the trust list (**untrusted key = rejected**)
+
+Fail-closed: `PQ_ANONSIGN_TRUSTED` unset and no `~/.pq-anonsign/trusted` file
+means **everything is rejected**.
 
 ## Commands
 
 | Command | Description |
 |---------|-------------|
-| `pq-anonsign keygen [-ttl <ns>]` | Generate ephemeral Ed25519+ML-DSA-44 keypair |
-| `pq-anonsign sign [-tree <hash>] [-parent <hash>] [-pubkey <hex>]` | Sign staged tree + parent commit |
-| `pq-anonsign verify [-tree <hash>] [-parent <hash>] <sig> <pubkey>` | Verify signature |
-| `pq-anonsign check --diff <diff> [--ai-url <url>]` | Static scan + AI verification on diff |
-| `pq-anonsign install-hook [-repo <path>]` | Install git hooks |
-| `pq-anonsign -h / --help` | Show help (exit 0) |
+| `pq-anonsign init` | Generate persistent seeds, save to `~/.pq-anonsign/identity.key`, add pubkey to `~/.pq-anonsign/trusted` |
+| `pq-anonsign sign [-tree h] [-parent h] [-parents h1,h2] [-message s \| -message-file f]` | Sign v1.1 payload with the persistent identity. Outputs `sig` and `pq-anonsign-pub: <hex>` |
+| `pq-anonsign verify [-tree h] [-parents h1,h2] [-message s \| -message-file f] -- <sig> <pub>` | Verify v1.1 signature against the trust list (fail-closed) |
+| `pq-anonsign verify-commit [-repo p] <oid>` | Verify a commit object from a local git dir (used by `pre-receive`) |
+| `pq-anonsign check --diff <diff> [--ai-url url] [--skip-ai]` | Static scanner + fail-closed AI verification |
+| `pq-anonsign install-hook [-repo p]` | Install `commit-msg`, `pre-merge-commit` |
+| `pq-anonsign install-hook --bare --repo p` | Install `pre-receive` (server-side) |
+| `pq-anonsign -h` | Usage |
 
-## Security Model
+Legacy `keygen` is retained for demo purposes but no longer used by `sign`.
 
-### Key Handling
-- Private keys generated in memory, **never written to disk**
-- Explicit zeroization via `runtime.KeepAlive` + overwrite on `Zeroize()`
-- Finalizer fallback for defense-in-depth
-- 5-minute TTL enforced; expired keys cannot sign
+## Signed payload (v1.1)
 
-### Git Hook Integrity
-The `commit-msg` hook verifies signatures against:
-- `git write-tree` — the **exact tree hash** of staged files
-- `git rev-parse HEAD` — the parent commit
+Canonical, length-prefixed encoding. Signature = **Ed25519(64) + ML-DSA-44(2420) = 2484 bytes**
+(no timestamp - removed; was unauthenticated in v1.0).
 
-This ensures **no file modification after signing can pass verification**.
+~~~text
+domain   = "pq-anonsign/v1.1/commit"
+payload  = LEN(domain)  || domain
+         || LEN(pubkey)  || pubkey            (32 + 1312 = 1344 B)
+         || LEN(tree)    || tree_oid_hex
+         || LEN(#parents)|| parent_oid_hex*N
+         || LEN(message) || message_body      (without pq-anonsign-* trailers)
 
-### Threat Mitigation
+LEN(x) = 8-byte big-endian uint64
+~~~
 
-| Threat | Mitigation |
-|--------|------------|
-| Key extraction from memory | Zeroization + finalizer + short TTL |
-| Post-sign file modification | Tree-hash binding in commit-msg hook |
-| Secret leakage in commits | Static scanner blocks high-severity findings |
-| AI service unavailable | Graceful fallback to static scan only |
-| Quantum computer attack | ML-DSA-44 (NIST FIPS 204) + Ed25519 hybrid |
+ML-DSA-44 signing is **hedged** (`SignTo(..., true, ...)`) - randomized, not deterministic.
 
-## AI Verification
+## Threat model & limits
 
-Optional local LLM endpoint for diff review:
+### Trust list is the root of trust
 
-```bash
-pq-anonsign check --diff "$(git diff HEAD~1)" --ai-url http://localhost:3001
-```
+- `verify` **rejects any public key not in the trust list**.
+- `PQ_ANONSIGN_TRUSTED` (env) takes precedence over `~/.pq-anonsign/trusted`.
+  Format: comma-separated 2688-hex-char keys, or one key per line in the file.
+- **Empty trust list = reject everything** (fail-closed).
+- Protect the trust list: on a server it should be root-owned / read-only;
+  in CI it should come from a protected secret, not from the repo.
 
-- 25-second timeout (configurable)
-- Falls back to static scanner if AI unavailable
-- No persistent logs; ephemeral requests only
+### Server-side enforcement is required
 
-## Example Workflow
+Local hooks are **advisory**. Any developer can run:
 
-```bash
-$ cd my-project
-$ pq-anonsign install-hook
-Git hooks installed successfully:
-  - .git/hooks/commit-msg
-  - .git/hooks/pre-merge-commit
+~~~bash
+git commit --no-verify     # skip commit-msg
+rm .git/hooks/*            # delete all hooks
+git merge --ff-only        # skip pre-merge-commit
+~~~
 
-$ pq-anonsign keygen
-d05d680e6c24ebed9cf184f2c9f9f20fee128e6ebacb456d8a2722c5ce3fe1ea...
+The only thing that stops a bad commit from entering the shared history is
+`pre-receive` on the remote. If you don't install it, treat this tool as a
+local convenience, not a control.
 
-$ # Make changes
-$ echo "feature: add login" > feature.txt
-$ git add feature.txt
+### AI verification is fail-closed
 
-$ pq-anonsign sign
-fdf1be03ca3274f2f3223c0b97bcb0e8aeb0e03f1707c5061609026513d8b369...
-pq-anonsign-pub: 0b3d489adf6721d25ceee4a88c824dde78f574a366df37666a63b7ad8c155c239047...
+The `check` command calls a local LLM at `--ai-url` (default `http://localhost:3001`).
+Any of these makes `check` **exit 1**:
+- network error / timeout (25 s)
+- HTTP status != 200
+- non-JSON response or response > 64 KiB
+- reply not matching exactly `PASS <nonce>`
 
-$ git commit -m "feature: add login
+`--skip-ai` explicitly opts out. This is by design - silent skips were the
+H5 finding of the v1.0 audit.
 
-pq-anonsign-sig: fdf1be03ca3274f2f3223c0b97bcb0e8aeb0e03f1707c5061609026513d8b369...
-pq-anonsign-pub: 0b3d489adf6721d25ceee4a88c824dde78f574a366df37666a63b7ad8c155c239047...
-"
+### Scanner scope
 
-# Hook verifies signature matches staged content
-[master a47c484] feature: add login
- 1 file changed, 1 insertion(+)
-```
+`pkg/scanner` covers:
+- hardcoded secrets (Go `:=`, JSON `"k": "v"`, unquoted `KEY=...`)
+- GitHub / Stripe / Slack tokens
+- AWS access keys (plain and **base64-decoded**)
+- PKCS#8 `-----BEGIN ... PRIVATE KEY-----`
+- SQL injection via `+` concatenation or `Sprintf`
+- command injection (including `exec.Command("sh","-c",var)`)
+- path traversal
+
+False-positive guards: SQL rule requires a second SQL keyword
+(`FROM` / `INTO` / `SET` / `TABLE`), so `"Update user " + name` is not flagged.
+
+**Not covered:** encoded obfuscation beyond base64, split-across-lines secrets,
+XOR, and advanced SAST patterns. For those, run `gitleaks` or a real SAST
+alongside.
+
+## Verification and testing
+
+~~~bash
+go build ./...
+go test -race ./...
+~/go/bin/govulncheck ./...        # expect: No vulnerabilities found.
+~~~
+
+End-to-end scenarios from the v1.0 audit (all reproduced before fixing):
+- sign + commit via hook -> accept
+- modify message -> reject (`Invalid signature`)
+- `-h` as first positional arg -> previously exit 0, now reject (C2)
+- duplicate trailers -> reject
+- `git commit --no-verify` then push -> rejected by `pre-receive` (H1)
+- forged signature bytes with valid length -> rejected (`invalid signature`)
+- base64-encoded AWS key in diff -> detected (`aws_key_base64`)
 
 ## Architecture
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│                      pq-anonsign CLI                        │
-├─────────────┬─────────────┬─────────────┬───────────────────┤
-│  keygen     │   sign      │  verify     │     check         │
-└──────┬──────┴──────┬──────┴──────┬─────┴────────┬──────────┘
-       │             │             │              │
-       ▼             ▼             ▼              ▼
-┌─────────────────────────────────────────────────────────────┐
-│                    pkg/anonsign                             │
-│  EphemeralKeyPair  • GenerateEphemeralKeyPair  • SignCommit │
-│  Zeroize()  • IsExpired()  • VerifyCommitSignature()        │
-│  Hybrid: Ed25519 (64B) + ML-DSA-44 (2420B) + Timestamp (8B) │
-└─────────────────────────────────────────────────────────────┘
-       │                                      │
-       ▼                                      ▼
-┌───────────────────────┐          ┌───────────────────────┐
-│      pkg/scanner      │          │     pkg/aiverify      │
-│  Regex-based patterns:│          │  HTTP POST to local   │
-│  secrets, SQLi, CMDi, │          │  LLM (25s timeout)    │
-│  path traversal       │          │  Graceful fallback    │
-└───────────────────────┘          └───────────────────────┘
-       │
-       ▼
-┌───────────────────────┐
-│     pkg/githook       │
-│  commit-msg:          │
-│    git write-tree     │
-│    git rev-parse HEAD │
-│    verify(tree+parent)│
-│  pre-merge-commit:    │
-│    git diff merge-base│
-│    scanner + AI check │
-└───────────────────────┘
-```
+~~~text
+cmd/pq-anonsign/main.go      CLI: init, sign, verify, verify-commit, check, install-hook
+pkg/anonsign/
+  anonsign.go                Ed25519 + ML-DSA-44 primitives, zeroize, mutex
+  identity.go                persistent seeds, trust list load/save
+  payload.go                 v1.1 payload encode + sign + verify (domain, length-prefixed)
+pkg/githook/
+  githook.go                 commit-msg + pre-merge-commit templates; install via git rev-parse
+  prereceive.go              server-side pre-receive + VerifyCommitObject
+pkg/scanner/scanner.go       regex + base64-decode scanner
+pkg/aiverify/aiverify.go     fail-closed HTTP client with nonce anti-prompt-injection
+~~~
 
 ## Requirements
 
-- Go 1.22+
-- Git
-- Optional: Local LLM endpoint at `http://localhost:3001/v1/chat/completions`
+- **Go 1.26.12+**
+- Git 2.30+
+- Optional: local LLM HTTP endpoint (OpenAI-compatible `/v1/chat/completions`)
 
 ## License
 
