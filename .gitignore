@@ -1,0 +1,5 @@
+/pq-anonsign
+*.key
+*.pem
+*.sig
+.env
