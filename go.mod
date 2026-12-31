@@ -1,6 +1,6 @@
 module pq-anonsign
 
-go 1.25.0
+go 1.26.12
 
 require github.com/cloudflare/circl v1.6.5
 
