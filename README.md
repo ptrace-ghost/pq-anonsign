@@ -128,7 +128,7 @@ means **everything is rejected**.
 | `pq-anonsign sign [-tree h] [-parent h] [-parents h1,h2] [-message s \| -message-file f]` | Sign v1.1 payload with the persistent identity. Outputs `sig` and `pq-anonsign-pub: <hex>` |
 | `pq-anonsign verify [-tree h] [-parents h1,h2] [-message s \| -message-file f] -- <sig> <pub>` | Verify v1.1 signature against the trust list (fail-closed) |
 | `pq-anonsign verify-commit [-repo p] <oid>` | Verify a commit object from a local git dir (used by `pre-receive`) |
-| `pq-anonsign check --diff <diff> [--ai-url url] [--skip-ai]` | Static scanner + fail-closed AI verification |
+| `pq-anonsign check --diff <diff> [--ai-url url] [--skip-ai] [--use-gitleaks]` | Static scanner + fail-closed AI verification + optional gitleaks (advanced secret detection; fail-closed if gitleaks not in PATH) |
 | `pq-anonsign install-hook [-repo p]` | Install `commit-msg`, `pre-merge-commit` |
 | `pq-anonsign install-hook --bare --repo p` | Install `pre-receive` (server-side) |
 | `pq-anonsign -h` | Usage |
@@ -205,8 +205,11 @@ False-positive guards: SQL rule requires a second SQL keyword
 (`FROM` / `INTO` / `SET` / `TABLE`), so `"Update user " + name` is not flagged.
 
 **Not covered:** encoded obfuscation beyond base64, split-across-lines secrets,
-XOR, and advanced SAST patterns. For those, run `gitleaks` or a real SAST
-alongside.
+XOR, and advanced SAST patterns. Pass `--use-gitleaks` to `check` to run the
+external `gitleaks` binary on the same diff (it covers webhooks, high-entropy
+strings, and many service-specific patterns the regex scanner does not).
+`--use-gitleaks` is fail-closed: if gitleaks is not in PATH, `check` exits 1.
+For broader SAST, run a real SAST tool alongside.
 
 ## Verification and testing
 

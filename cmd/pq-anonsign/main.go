@@ -408,6 +408,7 @@ func checkCmd(args []string) {
 	diff := fs.String("diff", "", "Git diff to analyze")
 	aiURL := fs.String("ai-url", "http://localhost:3001", "AI verification endpoint")
 	skipAI := fs.Bool("skip-ai", false, "Skip AI verification (static scan only)")
+	useGitleaks := fs.Bool("use-gitleaks", false, "Also run gitleaks for advanced secret detection (fail-closed if gitleaks not in PATH)")
 	help := fs.Bool("h", false, "Show help")
 	fs.BoolVar(help, "help", false, "Show help")
 	fs.Usage = func() {
@@ -431,6 +432,15 @@ func checkCmd(args []string) {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Scanner error: %v\n", err)
 		os.Exit(1)
+	}
+
+	if *useGitleaks {
+		glFindings, err := scanner.RunGitleaks(*diff)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "ERROR: gitleaks failed (fail-closed):", err)
+			os.Exit(1)
+		}
+		findings = append(findings, glFindings...)
 	}
 
 	hasHigh := false
