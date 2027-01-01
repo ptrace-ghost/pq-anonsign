@@ -94,3 +94,24 @@ func TestAddRevokedIdempotent(t *testing.T) {
         t.Fatalf("expected 1 revoked key (idempotent), got %d", len(revoked))
     }
 }
+
+func TestRevokedEnvDoesNotHideFile(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	s1, _ := GenerateSeeds()
+	s2, _ := GenerateSeeds()
+	p1, _ := PublicKeyFromSeeds(s1)
+	p2, _ := PublicKeyFromSeeds(s2)
+
+	if err := AddRevoked(p1); err != nil {
+		t.Fatalf("AddRevoked: %v", err)
+	}
+	t.Setenv("PQ_ANONSIGN_REVOKED", hex.EncodeToString(p2))
+
+	revoked, err := LoadRevoked()
+	if err != nil {
+		t.Fatalf("LoadRevoked: %v", err)
+	}
+	if len(revoked) != 2 {
+		t.Fatalf("expected file and env keys (2), got %d", len(revoked))
+	}
+}

@@ -13,26 +13,35 @@ const (
     revokedFile   = "revoked"
 )
 
-// LoadRevoked loads the list of revoked public keys.
-// Precedence: PQ_ANONSIGN_REVOKED env var (comma-separated) > ~/.pq-anonsign/revoked.
-// Missing file returns (nil, nil).
+// LoadRevoked loads the list of revoked public keys: the union of the
+// PQ_ANONSIGN_REVOKED env var (comma-separated) and ~/.pq-anonsign/revoked,
+// so that setting the variable never cancels a revocation made on disk.
+// A missing file is not an error.
 func LoadRevoked() ([][]byte, error) {
-    if v := os.Getenv(envRevokedVar); v != "" {
-        return parseTrusted(strings.Split(v, ","))
-    }
-    dir, err := ConfigDir()
-    if err != nil {
-        return nil, err
-    }
-    path := filepath.Join(dir, revokedFile)
-    data, err := os.ReadFile(path)
-    if err != nil {
-        if os.IsNotExist(err) {
-            return nil, nil
-        }
-        return nil, err
-    }
-    return parseTrusted(strings.Split(string(data), "\n"))
+	var revoked [][]byte
+	if v := os.Getenv(envRevokedVar); v != "" {
+		keys, err := parseTrusted(strings.Split(v, ","))
+		if err != nil {
+			return nil, err
+		}
+		revoked = keys
+	}
+	dir, err := ConfigDir()
+	if err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(filepath.Join(dir, revokedFile))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return revoked, nil
+		}
+		return nil, err
+	}
+	keys, err := parseTrusted(strings.Split(string(data), "\n"))
+	if err != nil {
+		return nil, err
+	}
+	return append(revoked, keys...), nil
 }
 
 // AddRevoked adds a public key to ~/.pq-anonsign/revoked (idempotent).
