@@ -64,21 +64,30 @@ func main() {
 }
 
 func printUsage() {
-	fmt.Println(`PQ-AnonSign - Hybrid Post-Quantum Anonymous Git Commit Signing
+	fmt.Println(`PQ-AnonSign - Hybrid Post-Quantum Git Commit Signing (not an anonymity tool)
 
-Usage:
-  pq-anonsign keygen                    Generate ephemeral keypair (5 min TTL)
-  pq-anonsign sign <commit-hash>        Sign commit hash with ephemeral key
-  pq-anonsign verify <hash> <sig> <pk>  Verify signature
-  pq-anonsign check [--diff <diff>]     Run static + AI security check on diff
-  pq-anonsign install-hook              Install git hooks (commit-msg, pre-merge-commit)
+Setup:
+  pq-anonsign init                      Create your identity and trust your own key
+  pq-anonsign install-gpg               Sign every "git commit" automatically (v2.0)
+  pq-anonsign install-hook              Install client hooks (v1.1 mode)
+  pq-anonsign install-hook --bare --repo <path>
+                                        Install the server pre-receive hook
 
-Examples:
-  pq-anonsign keygen
-  pq-anonsign sign a1b2c3d4e5f6789012345678901234567890abcd
-  pq-anonsign verify a1b2c3d4e5f6789012345678901234567890abcd <sig> <pk>
-  pq-anonsign check --diff "$(git diff HEAD~1)"
-  pq-anonsign install-hook`)
+Keys:
+  pq-anonsign revoke <pubkey-hex>       Revoke a key (on this machine only)
+
+Verify:
+  pq-anonsign verify-commit <oid>       Verify a commit in a repository
+  pq-anonsign verify-object             Verify a v2.0 commit object from stdin
+  pq-anonsign verify <sig> <pubkey>     Verify a v1.1 payload signature
+
+Other:
+  pq-anonsign sign                      Sign a v1.1 payload
+  pq-anonsign sign-object               Sign a commit object from stdin (used by git)
+  pq-anonsign check --diff <diff>       Static + AI security check
+  pq-anonsign keygen                    Legacy demo keypair
+
+Run "pq-anonsign <command> -h" for options.`)
 }
 
 func initCmd(args []string) {
