@@ -117,7 +117,8 @@ pq-anonsign install-hook --bare --repo /srv/git/your-repo.git
 Installs `pre-receive`. On every push, it:
 - walks `git rev-list <new> --not --all`
 - for each new commit: reads the object via `git cat-file --no-replace-objects`
-- **fails closed** on any `gpgsig` / `mergetag` header (prevents trailer smuggling)
+- if the commit has a `gpgsig` header (v2.0): verifies the full-object signature and the trust list
+- otherwise (v1.1): **fails closed** on `mergetag`, and applies the trailer checks below
 - requires exactly **one** `pq-anonsign-sig` + **one** `pq-anonsign-pub` trailer
 - verifies the v1.1 signature against the trust list
 - verifies the public key is in the trust list (**untrusted key = rejected**)
@@ -139,6 +140,7 @@ means **everything is rejected**.
 | `pq-anonsign sign-object` | (v2.0) Sign a raw git commit object read from stdin; outputs a gpgsig block |
 | `pq-anonsign verify-object` | (v2.0) Verify a raw commit object (with gpgsig header) read from stdin against the trust list |
 | `pq-anonsign install-gpg [-repo p]` | (v2.0) Configure `gpg.program` wrapper, `commit.gpgsign=true`, and `pre-merge-commit` hook |
+| `pq-anonsign revoke <pubkey-hex>` | Revoke a key on this machine |
 | `pq-anonsign -h` | Usage |
 
 Legacy `keygen` is retained for demo purposes but no longer used by `sign`.
@@ -317,6 +319,7 @@ pkg/anonsign/
   identity.go                persistent seeds, trust list load/save
   payload.go                 v1.1 payload encode + sign + verify (domain, length-prefixed)
   object.go                  v2.0 full commit object sign/verify (gpgsig block)
+  revocation.go              revoked key list
 pkg/githook/
   githook.go                 commit-msg + pre-merge-commit templates; install via git rev-parse
   prereceive.go              server-side pre-receive + VerifyCommitObject
