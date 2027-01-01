@@ -173,3 +173,22 @@ func TestH3NoFalsePositiveSQLConcat(t *testing.T) {
 		t.Errorf("false positive: plain string concat flagged as sql_injection: %v", findings)
 	}
 }
+
+func TestEnvLookupAndPwd(t *testing.T) {
+	cases := map[string]bool{
+		`+password := os.Getenv("DB_PASSWORD")`:                 false,
+		`+token = process.env.API_TOKEN`:                        false,
+		`+OLDPWD=/home/user/project`:                            false,
+		`+db_pwd = "Xk9#mQ2vL8pR"`:                              true,
+		`+password := os.Getenv("X"); secret = "abcdefgh12345"`: true,
+	}
+	for diff, want := range cases {
+		f, err := ScanDiff(diff)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := len(f) > 0; got != want {
+			t.Errorf("%s: flagged=%v, want %v", diff, got, want)
+		}
+	}
+}

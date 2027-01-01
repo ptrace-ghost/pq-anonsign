@@ -61,8 +61,8 @@ const preMergeCommitHookTmpl = `#!/bin/sh
 
 # Check if pq-anonsign is available
 if ! command -v pq-anonsign >/dev/null 2>&1; then
-    echo "WARNING: pq-anonsign not found, skipping pre-merge checks" >&2
-    exit 0
+    echo "ERROR: pre-merge-commit: pq-anonsign not found in PATH" >&2
+    exit 1
 fi
 
 # pre-merge-commit runs BEFORE MERGE_HEAD is written, so we cannot use HEAD...MERGE_HEAD.
@@ -88,7 +88,8 @@ fi
 
 # Run static scanner + AI verification
 echo "Running PQ-AnonSign pre-merge security checks..."
-pq-anonsign check --diff "$merge_diff" || {
+# Pass the diff on stdin: a large diff does not fit in a command-line argument.
+printf '%s\n' "$merge_diff" | pq-anonsign check --diff-file - || {
     echo "ERROR: Pre-merge security check failed" >&2
     exit 1
 }

@@ -104,6 +104,18 @@ func initCmd(args []string) {
 		os.Exit(0)
 	}
 
+	// Never overwrite an existing identity: the old key would be lost for good.
+	dir, err := anonsign.ConfigDir()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+	keyPath := filepath.Join(dir, "identity.key")
+	if _, err := os.Lstat(keyPath); !os.IsNotExist(err) {
+		fmt.Fprintf(os.Stderr, "ERROR: %s already exists (or cannot be checked); not overwriting it.\n", keyPath)
+		os.Exit(1)
+	}
+
 	seeds, err := anonsign.GenerateSeeds()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error generating seeds: %v\n", err)
@@ -588,6 +600,7 @@ func revokeCmd(args []string) {
 func checkCmd(args []string) {
 	fs := flag.NewFlagSet("check", flag.ExitOnError)
 	diff := fs.String("diff", "", "Git diff to analyze")
+	diffFile := fs.String("diff-file", "", "Read the diff from a file (\"-\" for stdin)")
 	aiURL := fs.String("ai-url", "http://localhost:3001", "AI verification endpoint")
 	skipAI := fs.Bool("skip-ai", false, "Skip AI verification (static scan only)")
 	useGitleaks := fs.Bool("use-gitleaks", false, "Also run gitleaks for advanced secret detection (fail-closed if gitleaks not in PATH)")
@@ -602,6 +615,21 @@ func checkCmd(args []string) {
 	if *help {
 		fs.Usage()
 		os.Exit(0)
+	}
+
+	if *diffFile != "" {
+		var data []byte
+		var err error
+		if *diffFile == "-" {
+			data, err = io.ReadAll(os.Stdin)
+		} else {
+			data, err = os.ReadFile(*diffFile)
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "read diff: %v\n", err)
+			os.Exit(1)
+		}
+		*diff = string(data)
 	}
 
 	if *diff == "" {

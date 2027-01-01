@@ -26,6 +26,12 @@ var patterns = []struct {
 		regex:    regexp.MustCompile(`(?i)(api[_-]?key|secret|password|passwd|token|auth[_-]?key|access[_-]?key)["']?\s*(:=|=>|[:=])\s*["']?[^\s"']{8,}`),
 	},
 	{
+		// "pwd" only with a quoted value, so shell lines like OLDPWD=/x pass.
+		rule:     "hardcoded_password",
+		severity: "high",
+		regex:    regexp.MustCompile(`(?i)pwd["']?\s*(:=|=>|[:=])\s*["'][^\s"']{8,}["']`),
+	},
+	{
 		// v1.1: require second SQL keyword (FROM/INTO/SET/TABLE) so `"Update user " + name` is NOT flagged
 		rule:     "sql_injection",
 		severity: "high",
@@ -75,6 +81,10 @@ var patterns = []struct {
 	},
 }
 
+// envLookupRe matches a secret-named variable filled from the environment,
+// which is not a hardcoded secret.
+var envLookupRe = regexp.MustCompile(`(?i)(api[_-]?key|secret|password|passwd|token|auth[_-]?key|access[_-]?key)["']?\s*(:=|=>|[:=])\s*(os\.Getenv\(|os\.environ\b|process\.env\.|getenv\(|\$\{[A-Z_][A-Z0-9_]*\})`)
+
 var base64BlobRe = regexp.MustCompile(`[A-Za-z0-9+/]{24,}={0,2}`)
 
 func ScanDiff(diff string) ([]Finding, error) {
@@ -90,7 +100,11 @@ func ScanDiff(diff string) ([]Finding, error) {
 		content := line[1:] // Remove the + prefix
 
 		for _, p := range patterns {
-			if p.regex.MatchString(content) {
+			target := content
+			if p.rule == "hardcoded_secret" {
+				target = envLookupRe.ReplaceAllString(content, "")
+			}
+			if p.regex.MatchString(target) {
 				findings = append(findings, Finding{
 					Severity: p.severity,
 					Line:     lineNum + 1,
