@@ -56,7 +56,7 @@ exit 0
 
 const preMergeCommitHookTmpl = `#!/bin/sh
 # PQ-AnonSign pre-merge-commit hook
-# Runs static analysis and AI verification on merge diff
+# Runs static analysis (and optional AI verification) on the merge diff
 # Verifies the ACTUAL merged tree content
 
 # Check if pq-anonsign is available
@@ -89,7 +89,13 @@ fi
 # Run static scanner + AI verification
 echo "Running PQ-AnonSign pre-merge security checks..."
 # Pass the diff on stdin: a large diff does not fit in a command-line argument.
-printf '%s\n' "$merge_diff" | pq-anonsign check --diff-file - || {
+# AI review is optional: set PQ_ANONSIGN_AI_URL to enable it (then fail-closed).
+if [ -n "$PQ_ANONSIGN_AI_URL" ]; then
+    set -- --ai-url "$PQ_ANONSIGN_AI_URL"
+else
+    set -- --skip-ai
+fi
+printf '%s\n' "$merge_diff" | pq-anonsign check "$@" --diff-file - || {
     echo "ERROR: Pre-merge security check failed" >&2
     exit 1
 }

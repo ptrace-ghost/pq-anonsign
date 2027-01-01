@@ -58,22 +58,7 @@ func AddRevoked(pubKey []byte) error {
 	}
 	path := filepath.Join(dir, revokedFile)
 
-	var existing [][]byte
-	if data, err := os.ReadFile(path); err == nil {
-		existing, _ = parseTrusted(strings.Split(string(data), "\n"))
-	}
-	for _, e := range existing {
-		if equalBytes(e, pubKey) {
-			return nil
-		}
-	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	_, err = f.WriteString(hex.EncodeToString(pubKey) + "\n")
-	return err
+	return appendKey(path, pubKey)
 }
 
 // RemoveTrusted removes a public key from the local trusted file, if present.

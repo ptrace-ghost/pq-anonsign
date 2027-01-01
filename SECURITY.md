@@ -2,7 +2,8 @@
 
 ## Reporting a vulnerability
 
-Open a GitHub issue marked **[SECURITY]** or email the maintainer directly.
+Open a GitHub issue marked **[SECURITY]** asking for a private contact, without
+the details of the flaw.
 Please do not disclose publicly before a fix is released.
 
 **Response time:** best effort, typically within 7 days.

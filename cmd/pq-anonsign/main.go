@@ -145,11 +145,11 @@ func initCmd(args []string) {
 
 func keygenCmd(args []string) {
 	fs := flag.NewFlagSet("keygen", flag.ExitOnError)
-	ttl := fs.Duration("ttl", 5*60*1000000000, "Key TTL in nanoseconds (default 5min)")
+	ttl := fs.Duration("ttl", 5*60*1000000000, "Key TTL, e.g. 5m or 30s")
 	help := fs.Bool("h", false, "Show help")
 	fs.BoolVar(help, "help", false, "Show help")
 	fs.Usage = func() {
-		fmt.Fprintf(fs.Output(), "Usage: pq-anonsign keygen [-ttl <nanoseconds>]\n\nGenerates an ephemeral Ed25519+ML-DSA-44 keypair with 5-minute TTL.\nThe private key is kept in memory only (never written to disk).\nOutputs the public key (hex) to stdout.\n\nOptions:\n")
+		fmt.Fprintf(fs.Output(), "Usage: pq-anonsign keygen [-ttl <duration, e.g. 5m>]\n\nGenerates an ephemeral Ed25519+ML-DSA-44 keypair with 5-minute TTL.\nThe private key is kept in memory only (never written to disk).\nOutputs the public key (hex) to stdout.\n\nOptions:\n")
 		fs.PrintDefaults()
 	}
 	fs.Parse(args)
@@ -403,7 +403,7 @@ func verifyCommitCmd(args []string) {
 	help := fs.Bool("h", false, "Show help")
 	fs.BoolVar(help, "help", false, "Show help")
 	fs.Usage = func() {
-		fmt.Fprintf(fs.Output(), "Usage: pq-anonsign verify-commit [options] <commit-oid>\n\nVerifies a commit object's v1.1 signature against the trust list.\nReads the commit object via git cat-file. Fail-closed on any error.\n\nOptions:\n")
+		fmt.Fprintf(fs.Output(), "Usage: pq-anonsign verify-commit [options] <commit-oid>\n\nVerifies a commit object's v1.1 or v2.0 signature against the trust list.\nReads the commit object via git cat-file. Fail-closed on any error.\n\nOptions:\n")
 		fs.PrintDefaults()
 	}
 	fs.Parse(args)

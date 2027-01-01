@@ -8,8 +8,8 @@ a per-machine trust list, and a server-side `pre-receive` gate that rejects
 any unsigned or tampered commit - regardless of what happened on the client.
 
 > **Honest scope:** This is a hardening tool for git-based supply chains.
-> It is *not* an anonymity system, it does not sign author/committer metadata
-> (only tree + parents + message), and the zeroization is best-effort.
+> It is *not* an anonymity system, the v1.1 mode does not sign author/committer
+> metadata (v2.0 does), and the zeroization is best-effort.
 > See "Threat model & limits" below.
 
 ## What it protects against
@@ -23,8 +23,8 @@ any unsigned or tampered commit - regardless of what happened on the client.
 | Signing with an attacker's own key | Trust list rejects unknown public keys |
 | Forging a signature (tampered bytes) | Hybrid Ed25519 + ML-DSA-44 verification |
 | Duplicate/conflicting trailers | Exactly one `sig` + one `pub` trailer required |
-| Secret leakage in commits or merges | Static scanner + AI verification (fail-closed) |
-| Prompt injection in AI review | Per-request nonce; malformed reply = reject |
+| Secrets brought in by a merge (client side, advisory) | Static scanner in `pre-merge-commit`; optional AI review |
+| Malformed AI reply | Only an exact `PASS <nonce>` is accepted |
 
 ## What it does NOT do
 
@@ -35,9 +35,14 @@ any unsigned or tampered commit - regardless of what happened on the client.
 - **Zeroization is best-effort.** Go and its dependencies may retain copies of
   key material; `Zeroize()` clears owned slices and overwrites the ML-DSA
   private key struct but is not a hardware-enforced guarantee.
-- **Does not sign author/committer metadata.** The v1.1 payload covers
-  `tree`, `parents`, and the commit `message` body (without trailers).
-  For full-object signatures, wrap with `gpg.program` or wait for v2.
+- **v1.1 does not sign author/committer metadata.** It covers `tree`,
+  `parents`, and the message body. Use v2.0 (`install-gpg`) for the full object.
+- **No secret scanning on commit or on the server.** The scanner only runs in
+  the client `pre-merge-commit` hook (or manually with `check`). `pre-receive`
+  checks signatures only.
+- **Annotated tag objects are not verified**, only commits.
+- **v1.1 local hook does not support `git commit --amend` or merge commits**
+  (it assumes a single parent, HEAD). Use v2.0 for those.
 - **Not hardened against a compromised server.** If the remote admin
   controls the hooks, they can bypass anything.
 
@@ -76,7 +81,7 @@ pq-anonsign install-hook
 
 Installs `.git/hooks/commit-msg` and `.git/hooks/pre-merge-commit`.
 Existing hooks are **not overwritten** (`O_EXCL`): if a hook already exists,
-installation fails loudly.
+installation fails loudly. To upgrade a hook, delete the old one first.
 
 ### 3. Sign and commit
 
@@ -189,15 +194,13 @@ trust list exactly like v1.1.
 ~~~bash
 git config gpg.program ~/.pq-anonsign/gpg-wrapper.sh
 git config commit.gpgsign true
-git config user.signingkey pq-anonsign    # required by git, ignored by us
 ~~~
 
 The wrapper handles two git invocations:
 
 - **Sign**: git pipes the commit object (without gpgsig) to the program and
-  reads the signature from stdout. The wrapper calls `pq-anonsign sign-object`
-  and prints the PEM block. It then emits the status line
-  `[GNUPG:] SIG_CREATED D 1 8 00 <ts> pq-anonsign` on stderr, which is how
+  reads the signature from stdout. The wrapper calls `pq-anonsign sign-object`,
+  which prints the PEM block and writes `[GNUPG:] SIG_CREATED D` on stderr so
   git knows the signing succeeded.
 - **Verify**: `git verify-commit` invokes the program with `--verify`.
   The wrapper prints a clear error and exits 1; use
@@ -256,17 +259,16 @@ The only thing that stops a bad commit from entering the shared history is
 `pre-receive` on the remote. If you don't install it, treat this tool as a
 local convenience, not a control.
 
-### AI verification is fail-closed
+### AI verification (optional in the merge hook)
 
-The `check` command calls a local LLM at `--ai-url` (default `http://localhost:3001`).
-Any of these makes `check` **exit 1**:
-- network error / timeout (25 s)
-- HTTP status != 200
-- non-JSON response or response > 64 KiB
-- reply not matching exactly `PASS <nonce>`
+The merge hook runs the static scan only, unless `PQ_ANONSIGN_AI_URL` is set.
+The `check` command calls the AI by default (`--ai-url`, default
+`http://localhost:3001`) and is then fail-closed: network error, timeout (25 s),
+HTTP status != 200, invalid or oversized response, or any reply other than
+`PASS <nonce>` makes it exit 1. `--skip-ai` opts out.
 
-`--skip-ai` explicitly opts out. This is by design - silent skips were the
-H5 finding of the v1.0 audit.
+The nonce does **not** prevent prompt injection: text in the diff can tell the
+model to reply PASS with the nonce it was given. Treat the AI review as advice.
 
 ### Scanner scope
 
@@ -337,3 +339,5 @@ MIT
 Run: pq-anonsign revoke <pubkey-hex>
 
 Revocation is local to the machine. To block a key on the server, revoke it there too (same user as the pre-receive hook).
+
+Keys are listed in `~/.pq-anonsign/revoked`. `PQ_ANONSIGN_REVOKED` (comma-separated) adds to that list.

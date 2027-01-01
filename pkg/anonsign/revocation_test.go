@@ -115,3 +115,24 @@ func TestRevokedEnvDoesNotHideFile(t *testing.T) {
 		t.Fatalf("expected file and env keys (2), got %d", len(revoked))
 	}
 }
+
+func TestRevokeWithoutTrailingNewline(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("PQ_ANONSIGN_REVOKED", "")
+	s1, _ := GenerateSeeds()
+	s2, _ := GenerateSeeds()
+	p1, _ := PublicKeyFromSeeds(s1)
+	p2, _ := PublicKeyFromSeeds(s2)
+	dir := filepath.Join(home, ".pq-anonsign")
+	os.MkdirAll(dir, 0o700)
+	os.WriteFile(filepath.Join(dir, "revoked"), []byte(hex.EncodeToString(p1)), 0o600)
+
+	if err := AddRevoked(p2); err != nil {
+		t.Fatalf("AddRevoked: %v", err)
+	}
+	revoked, err := LoadRevoked()
+	if err != nil || len(revoked) != 2 {
+		t.Fatalf("got %d keys, err=%v", len(revoked), err)
+	}
+}

@@ -4,7 +4,13 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased] - v2.1
 - SECURITY.md, CI workflow, CHANGELOG (this file)
-- Key revocation pending (design needed)
+- Key revocation (`revoke`); the env list adds to the file list
+- `git commit -S` works (`SIG_CREATED`)
+- `pre-receive` fails closed if `git rev-list` fails
+- `init` no longer overwrites an identity
+- Merge hook fails closed without the binary, accepts large diffs, AI optional
+- Key files without a trailing newline are no longer corrupted
+- Scanner: environment lookups allowed, quoted `pwd` values detected
 
 ## [2.0] - 2027-01-01
 - Full commit object signing via `gpg.program` (covers author + committer)

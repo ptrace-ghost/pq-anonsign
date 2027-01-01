@@ -298,22 +298,37 @@ func AddTrusted(pubKey []byte) error {
 	path := filepath.Join(dir, trustedFile)
 
 	// Charger l'existant
-	var existing [][]byte
-	if data, err := os.ReadFile(path); err == nil {
-		existing, _ = parseTrusted(strings.Split(string(data), "\n"))
+
+	return appendKey(path, pubKey)
+}
+
+// appendKey adds a key to a key file (idempotent). It fails on a corrupt file
+// and starts a new line if the file does not end with one.
+func appendKey(path string, pubKey []byte) error {
+	data, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	existing, err := parseTrusted(strings.Split(string(data), "\n"))
+	if err != nil {
+		return fmt.Errorf("%s: %w", path, err)
 	}
 	for _, e := range existing {
 		if equalBytes(e, pubKey) {
-			return nil // déjà présent
+			return nil
 		}
 	}
-
-	// Ajouter
+	line := hex.EncodeToString(pubKey) + "\n"
+	if len(data) > 0 && data[len(data)-1] != '\n' {
+		line = "\n" + line
+	}
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	_, err = f.WriteString(hex.EncodeToString(pubKey) + "\n")
-	return err
+	if _, err := f.WriteString(line); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
 }
