@@ -445,6 +445,7 @@ func signObjectCmd(args []string) {
 	}
 
 	fmt.Println(sigBlock)
+	fmt.Fprintln(os.Stderr, "[GNUPG:] SIG_CREATED D")
 }
 
 func verifyObjectCmd(args []string) {
