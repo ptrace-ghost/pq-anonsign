@@ -213,23 +213,55 @@ func LoadIdentity() (*Seeds, error) {
 // env var d'abord (clés séparées par ','), fichier ensuite (une clé par ligne).
 // Fail-closed : fichier absent = liste vide (donc tout rejeté).
 func LoadTrusted() ([][]byte, error) {
+	var raw [][]byte
+	var err error
+
 	if v := os.Getenv(envTrustedVar); v != "" {
-		return parseTrusted(strings.Split(v, ","))
-	}
-	dir, err := ConfigDir()
-	if err != nil {
-		return nil, err
-	}
-	path := filepath.Join(dir, trustedFile)
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, fmt.Errorf("no trusted keys: run 'pq-anonsign init' or set %s", envTrustedVar)
+		raw, err = parseTrusted(strings.Split(v, ","))
+		if err != nil {
+			return nil, err
 		}
+	} else {
+		dir, dirErr := ConfigDir()
+		if dirErr != nil {
+			return nil, dirErr
+		}
+		path := filepath.Join(dir, trustedFile)
+		data, readErr := os.ReadFile(path)
+		if readErr != nil {
+			if os.IsNotExist(readErr) {
+				return nil, fmt.Errorf("no trusted keys: run 'pq-anonsign init' or set %s", envTrustedVar)
+			}
+			return nil, readErr
+		}
+		raw, err = parseTrusted(strings.Split(string(data), "\n"))
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	revoked, err := LoadRevoked()
+	if err != nil {
 		return nil, err
 	}
-	lines := strings.Split(string(data), "\n")
-	return parseTrusted(lines)
+	if len(revoked) == 0 {
+		return raw, nil
+	}
+
+	filtered := make([][]byte, 0, len(raw))
+	for _, k := range raw {
+		isRevoked := false
+		for _, r := range revoked {
+			if equalBytes(k, r) {
+				isRevoked = true
+				break
+			}
+		}
+		if !isRevoked {
+			filtered = append(filtered, k)
+		}
+	}
+	return filtered, nil
 }
 
 func parseTrusted(entries []string) ([][]byte, error) {

@@ -331,3 +331,9 @@ pkg/aiverify/aiverify.go     fail-closed HTTP client with nonce anti-prompt-inje
 ## License
 
 MIT
+
+## Key revocation
+
+Run: pq-anonsign revoke <pubkey-hex>
+
+Revocation is local to the machine. To block a key on the server, revoke it there too (same user as the pre-receive hook).

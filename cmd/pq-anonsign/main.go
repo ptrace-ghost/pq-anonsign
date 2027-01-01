@@ -50,6 +50,8 @@ func main() {
 		verifyObjectCmd(args)
 	case "install-gpg":
 		installGPGCmd(args)
+	case "revoke":
+		revokeCmd(args)
 	case "check":
 		checkCmd(args)
 	case "install-hook":
@@ -531,6 +533,46 @@ esac
 	fmt.Println("  - git config commit.gpgsign: true")
 	fmt.Println("  - pre-merge-commit hook: installed")
 	fmt.Println("Note: do not run install-hook (v1.1 mode) in the same repo.")
+}
+
+func revokeCmd(args []string) {
+	fs := flag.NewFlagSet("revoke", flag.ExitOnError)
+	help := fs.Bool("h", false, "Show help")
+	fs.BoolVar(help, "help", false, "Show help")
+	fs.Usage = func() {
+		fmt.Fprintf(fs.Output(), "Usage: pq-anonsign revoke <pubkey-hex>\n\nAdds the public key to ~/.pq-anonsign/revoked and removes it from trusted.\n")
+		fs.PrintDefaults()
+	}
+	fs.Parse(args)
+
+	if *help {
+		fs.Usage()
+		os.Exit(0)
+	}
+
+	if fs.NArg() < 1 {
+		fs.Usage()
+		os.Exit(1)
+	}
+
+	pubHex := strings.TrimSpace(fs.Arg(0))
+	pubBytes, err := hex.DecodeString(pubHex)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Invalid public key hex: %v\n", err)
+		os.Exit(1)
+	}
+
+	if err := anonsign.AddRevoked(pubBytes); err != nil {
+		fmt.Fprintf(os.Stderr, "Error adding to revoked list: %v\n", err)
+		os.Exit(1)
+	}
+
+	if err := anonsign.RemoveTrusted(pubBytes); err != nil {
+		fmt.Fprintf(os.Stderr, "Error removing from trusted list: %v\n", err)
+		os.Exit(1)
+	}
+
+	fmt.Println("OK: public key revoked and removed from trusted list")
 }
 
 func checkCmd(args []string) {
