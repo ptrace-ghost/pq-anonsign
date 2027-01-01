@@ -35,7 +35,7 @@ while read old new ref; do
     # All commits reachable from new but not from any existing ref.
     # During pre-receive, the target ref still points to old, so --all
     # correctly excludes everything that was already pushed.
-    revs=$(git rev-list "$new" --not --all 2>/dev/null)
+    revs=$(git rev-list "$new" --not --all) || fail "git rev-list failed (ref $ref)"
     if [ -z "$revs" ]; then
         continue
     fi
