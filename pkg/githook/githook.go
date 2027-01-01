@@ -117,6 +117,21 @@ func Install(repoRoot string) error {
 	return nil
 }
 
+// InstallPreMergeOnly installs only the pre-merge-commit scanner hook
+// (used by install-gpg for v2.0 workflows, where commit-msg conflicts).
+func InstallPreMergeOnly(repoRoot string) error {
+	cmd := exec.Command("git", "-C", repoRoot, "rev-parse", "--path-format=absolute", "--git-path", "hooks")
+	out, err := cmd.Output()
+	if err != nil {
+		return fmt.Errorf("resolve hooks dir: %w", err)
+	}
+	hooksDir := strings.TrimSpace(string(out))
+	if err := os.MkdirAll(hooksDir, 0o755); err != nil {
+		return err
+	}
+	return writeHookFile(hooksDir, "pre-merge-commit", preMergeCommitHookTmpl)
+}
+
 // writeHookFile creates the hook file with O_EXCL (refuses to overwrite an
 // existing hook). This prevents silently clobbering another tool's hook.
 func writeHookFile(dir, name, tmplSrc string) error {

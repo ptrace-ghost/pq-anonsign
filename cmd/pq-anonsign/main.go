@@ -4,8 +4,10 @@ import (
 	"encoding/hex"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -42,6 +44,12 @@ func main() {
 		verifyCmd(args)
 	case "verify-commit":
 		verifyCommitCmd(args)
+	case "sign-object":
+		signObjectCmd(args)
+	case "verify-object":
+		verifyObjectCmd(args)
+	case "install-gpg":
+		installGPGCmd(args)
 	case "check":
 		checkCmd(args)
 	case "install-hook":
@@ -401,6 +409,128 @@ func verifyCommitCmd(args []string) {
 	}
 
 	fmt.Printf("OK: commit %s verified\n", oid)
+}
+
+func signObjectCmd(args []string) {
+	data, err := io.ReadAll(os.Stdin)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "read stdin: %v\n", err)
+		os.Exit(1)
+	}
+	if len(data) == 0 {
+		fmt.Fprintln(os.Stderr, "ERROR: empty input on stdin")
+		os.Exit(1)
+	}
+
+	seeds, err := anonsign.LoadIdentity()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error loading identity: %v\n", err)
+		os.Exit(1)
+	}
+	defer func() {
+		for i := range seeds.Ed {
+			seeds.Ed[i] = 0
+		}
+		for i := range seeds.ML {
+			seeds.ML[i] = 0
+		}
+	}()
+
+	sigBlock, err := anonsign.SignObject(data, seeds)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error signing object: %v\n", err)
+		os.Exit(1)
+	}
+
+	fmt.Println(sigBlock)
+}
+
+func verifyObjectCmd(args []string) {
+	data, err := io.ReadAll(os.Stdin)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "read stdin: %v\n", err)
+		os.Exit(1)
+	}
+	if len(data) == 0 {
+		fmt.Fprintln(os.Stderr, "ERROR: empty input on stdin")
+		os.Exit(1)
+	}
+
+	trusted, err := anonsign.LoadTrusted()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error loading trust list: %v\n", err)
+		os.Exit(1)
+	}
+
+	if err := anonsign.VerifyObject(data, trusted); err != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: %v\n", err)
+		os.Exit(1)
+	}
+
+	fmt.Println("OK: valid v2.0 commit object signature")
+}
+
+func installGPGCmd(args []string) {
+	fs := flag.NewFlagSet("install-gpg", flag.ExitOnError)
+	repo := fs.String("repo", ".", "Repository root path")
+	help := fs.Bool("h", false, "Show help")
+	fs.BoolVar(help, "help", false, "Show help")
+	fs.Parse(args)
+	if *help {
+		fs.Usage()
+		os.Exit(0)
+	}
+
+	home, err := os.UserHomeDir()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "home dir: %v\n", err)
+		os.Exit(1)
+	}
+	wrapperDir := filepath.Join(home, ".pq-anonsign")
+	if err := os.MkdirAll(wrapperDir, 0o700); err != nil {
+		fmt.Fprintf(os.Stderr, "mkdir: %v\n", err)
+		os.Exit(1)
+	}
+	wrapperPath := filepath.Join(wrapperDir, "gpg-wrapper.sh")
+
+	wrapper := `#!/bin/sh
+case "$*" in
+  *--verify*)
+    echo "pq-anonsign: git verify-commit via gpg.program is not supported" >&2
+    echo "Use pq-anonsign verify-object directly on the commit." >&2
+    exit 1
+    ;;
+  *)
+    exec pq-anonsign sign-object
+    ;;
+esac
+`
+
+	if err := os.WriteFile(wrapperPath, []byte(wrapper), 0o755); err != nil {
+		fmt.Fprintf(os.Stderr, "write wrapper: %v\n", err)
+		os.Exit(1)
+	}
+
+	if err := exec.Command("git", "-C", *repo, "config", "gpg.program", wrapperPath).Run(); err != nil {
+		fmt.Fprintf(os.Stderr, "git config gpg.program: %v\n", err)
+		os.Exit(1)
+	}
+	if err := exec.Command("git", "-C", *repo, "config", "commit.gpgsign", "true").Run(); err != nil {
+		fmt.Fprintf(os.Stderr, "git config commit.gpgsign: %v\n", err)
+		os.Exit(1)
+	}
+
+	if err := githook.InstallPreMergeOnly(*repo); err != nil {
+		fmt.Fprintf(os.Stderr, "install pre-merge-commit: %v\n", err)
+		os.Exit(1)
+	}
+
+	fmt.Println("v2.0 setup complete:")
+	fmt.Printf("  - wrapper: %s\n", wrapperPath)
+	fmt.Println("  - git config gpg.program: set")
+	fmt.Println("  - git config commit.gpgsign: true")
+	fmt.Println("  - pre-merge-commit hook: installed")
+	fmt.Println("Note: do not run install-hook (v1.1 mode) in the same repo.")
 }
 
 func checkCmd(args []string) {

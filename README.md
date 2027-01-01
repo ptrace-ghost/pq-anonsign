@@ -131,6 +131,9 @@ means **everything is rejected**.
 | `pq-anonsign check --diff <diff> [--ai-url url] [--skip-ai] [--use-gitleaks]` | Static scanner + fail-closed AI verification + optional gitleaks (advanced secret detection; fail-closed if gitleaks not in PATH) |
 | `pq-anonsign install-hook [-repo p]` | Install `commit-msg`, `pre-merge-commit` |
 | `pq-anonsign install-hook --bare --repo p` | Install `pre-receive` (server-side) |
+| `pq-anonsign sign-object` | (v2.0) Sign a raw git commit object read from stdin; outputs a gpgsig block |
+| `pq-anonsign verify-object` | (v2.0) Verify a raw commit object (with gpgsig header) read from stdin against the trust list |
+| `pq-anonsign install-gpg [-repo p]` | (v2.0) Configure `gpg.program` wrapper, `commit.gpgsign=true`, and `pre-merge-commit` hook |
 | `pq-anonsign -h` | Usage |
 
 Legacy `keygen` is retained for demo purposes but no longer used by `sign`.
@@ -152,6 +155,81 @@ LEN(x) = 8-byte big-endian uint64
 ~~~
 
 ML-DSA-44 signing is **hedged** (`SignTo(..., true, ...)`) - randomized, not deterministic.
+
+## v2.0: full commit object signing
+
+v1.1 signs only tree + parents + message. v2.0 additionally covers
+`author`, `committer`, and every other header of the commit object —
+the whole object minus the `gpgsig` header itself.
+
+### Design
+
+`pq-anonsign sign-object` reads a raw git commit object on stdin, strips
+any existing `gpgsig` header, and signs the rest as
+`domain || LEN(pubkey) || pubkey || LEN(commit-body) || commit-body`
+where `domain = "pq-anonsign/v2.0/commit-object"`.
+
+The signature is emitted in a PEM-like block:
+
+~~~text
+-----BEGIN PQ-ANONSIGN SIGNATURE-----
+<base64: pubkey(1344) || ed25519_sig(64) || ml-dsa-44_sig(2420)>
+-----END PQ-ANONSIGN SIGNATURE-----
+~~~
+
+`pq-anonsign verify-object` reconstructs the payload by removing the
+`gpgsig` header from the commit object, then checks the signature and
+trust list exactly like v1.1.
+
+### `install-gpg` (git's `gpg.program` interface)
+
+`pq-anonsign install-gpg` writes a small shell wrapper at
+`~/.pq-anonsign/gpg-wrapper.sh` and configures the repo:
+
+~~~bash
+git config gpg.program ~/.pq-anonsign/gpg-wrapper.sh
+git config commit.gpgsign true
+git config user.signingkey pq-anonsign    # required by git, ignored by us
+~~~
+
+The wrapper handles two git invocations:
+
+- **Sign**: git pipes the commit object (without gpgsig) to the program and
+  reads the signature from stdout. The wrapper calls `pq-anonsign sign-object`
+  and prints the PEM block. It then emits the status line
+  `[GNUPG:] SIG_CREATED D 1 8 00 <ts> pq-anonsign` on stderr, which is how
+  git knows the signing succeeded.
+- **Verify**: `git verify-commit` invokes the program with `--verify`.
+  The wrapper prints a clear error and exits 1; use
+  `pq-anonsign verify-object` directly instead.
+
+After `install-gpg`, `git commit` automatically produces a v2.0-signed
+commit (no manual `sign` step). `pre-receive` detects the `gpgsig` header
+and dispatches to `VerifyObject`.
+
+### Relationship to v1.1
+
+Both formats work side by side:
+
+| | v1.1 | v2.0 |
+|---|---|---|
+| Signature carrier | trailers `pq-anonsign-sig` / `pq-anonsign-pub` | header `gpgsig` |
+| Covered fields | tree, parents, message | tree, parents, message, **author, committer, and all other headers** |
+| Trigger | `pq-anonsign sign -message-file ...` | `git commit` (with `commit.gpgsign=true`) |
+| Server check | `SplitMessageTrailers` | `hasGPGSig` → `VerifyObject` |
+| Mode | Manual | Native to git |
+
+**Do not use both `install-hook` (v1.1) and `install-gpg` (v2.0) in the
+same repository** — the `commit-msg` hook will reject commits that only
+have a `gpgsig` header. Pick one mode per repo.
+
+### GitHub/GitLab compatibility
+
+GitHub and GitLab recognise **GPG** (`gpgsig`) and **SSH** signatures as
+"Verified". Our custom block is stored in the same `gpgsig` header, but
+its content is not a GPG packet, so GitHub shows it as **Unverified**.
+The security guarantee (object signature covers author + committer) still
+holds on your own `pre-receive` — the badge is cosmetic.
 
 ## Threat model & limits
 
@@ -231,11 +309,12 @@ End-to-end scenarios from the v1.0 audit (all reproduced before fixing):
 ## Architecture
 
 ~~~text
-cmd/pq-anonsign/main.go      CLI: init, sign, verify, verify-commit, check, install-hook
+cmd/pq-anonsign/main.go      CLI: init, sign, verify, verify-commit, check, install-hook, sign-object, verify-object, install-gpg
 pkg/anonsign/
   anonsign.go                Ed25519 + ML-DSA-44 primitives, zeroize, mutex
   identity.go                persistent seeds, trust list load/save
   payload.go                 v1.1 payload encode + sign + verify (domain, length-prefixed)
+  object.go                  v2.0 full commit object sign/verify (gpgsig block)
 pkg/githook/
   githook.go                 commit-msg + pre-merge-commit templates; install via git rev-parse
   prereceive.go              server-side pre-receive + VerifyCommitObject

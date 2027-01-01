@@ -114,6 +114,13 @@ func VerifyCommitObject(repoDir, oid string, trusted [][]byte) error {
 		return fmt.Errorf("git cat-file commit %s: %w", oid, err)
 	}
 
+	if hasGPGSig(raw) {
+		if err := anonsign.VerifyObject(raw, trusted); err != nil {
+			return fmt.Errorf("commit %s (v2.0): %w", oid, err)
+		}
+		return nil
+	}
+
 	tree, parents, message, err := ParseCommitObject(raw)
 	if err != nil {
 		return err
@@ -165,4 +172,19 @@ func InstallPreReceive(repoRoot string) error {
 		return err
 	}
 	return writeHookFile(hooksDir, "pre-receive", preReceiveHookTmpl)
+}
+
+// hasGPGSig returns true if the raw commit object has a gpgsig header
+// (indicating a v2.0 signed commit).
+func hasGPGSig(raw []byte) bool {
+	s := string(raw)
+	if idx := strings.Index(s, "\n\n"); idx >= 0 {
+		s = s[:idx]
+	}
+	for _, line := range strings.Split(s, "\n") {
+		if strings.HasPrefix(line, "gpgsig ") || strings.HasPrefix(line, "gpgsig\t") {
+			return true
+		}
+	}
+	return false
 }
