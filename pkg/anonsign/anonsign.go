@@ -13,15 +13,15 @@ import (
 )
 
 const (
-	ed25519SigSize   = 64
-	mldsa44SigSize   = 2420
-	timestampSize    = 8
-	hybridSigSize    = ed25519SigSize + mldsa44SigSize + timestampSize
-	ed25519PubSize   = 32
-	mldsa44PubSize   = 1312
-	hybridPubSize    = ed25519PubSize + mldsa44PubSize
-	ed25519PrivSize  = 64
-	mldsa44PrivSize  = 2544
+	ed25519SigSize  = 64
+	mldsa44SigSize  = 2420
+	timestampSize   = 8
+	hybridSigSize   = ed25519SigSize + mldsa44SigSize + timestampSize
+	ed25519PubSize  = 32
+	mldsa44PubSize  = 1312
+	hybridPubSize   = ed25519PubSize + mldsa44PubSize
+	ed25519PrivSize = 64
+	mldsa44PrivSize = 2544
 )
 
 var (
@@ -31,14 +31,14 @@ var (
 )
 
 type EphemeralKeyPair struct {
-	mu           sync.Mutex
-	ed25519Priv  ed25519.PrivateKey
-	mldsa44Priv  *mldsa44.PrivateKey
-	ed25519Pub   ed25519.PublicKey
-	mldsa44Pub   *mldsa44.PublicKey
-	createdAt    int64 // unix timestamp in nanoseconds
-	ttlNanos     int64
-	zeroed       bool
+	mu          sync.Mutex
+	ed25519Priv ed25519.PrivateKey
+	mldsa44Priv *mldsa44.PrivateKey
+	ed25519Pub  ed25519.PublicKey
+	mldsa44Pub  *mldsa44.PublicKey
+	createdAt   int64 // unix timestamp in nanoseconds
+	ttlNanos    int64
+	zeroed      bool
 }
 
 func GenerateEphemeralKeyPair(ttl time.Duration) (*EphemeralKeyPair, error) {
@@ -61,13 +61,13 @@ func GenerateEphemeralKeyPair(ttl time.Duration) (*EphemeralKeyPair, error) {
 	}
 
 	kp := &EphemeralKeyPair{
-		ed25519Priv:  edPriv,
-		mldsa44Priv:  mldsaPriv,
-		ed25519Pub:   edPub,
-		mldsa44Pub:   mldsaPub,
-		createdAt:    time.Now().UnixNano(),
-		ttlNanos:     ttl.Nanoseconds(),
-		zeroed:       false,
+		ed25519Priv: edPriv,
+		mldsa44Priv: mldsaPriv,
+		ed25519Pub:  edPub,
+		mldsa44Pub:  mldsaPub,
+		createdAt:   time.Now().UnixNano(),
+		ttlNanos:    ttl.Nanoseconds(),
+		zeroed:      false,
 	}
 
 	// Set finalizer for defense-in-depth zeroization

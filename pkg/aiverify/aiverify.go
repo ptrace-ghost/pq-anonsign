@@ -19,9 +19,9 @@ var (
 )
 
 type aiRequest struct {
-	Model    string        `json:"model"`
-	Messages []aiMessage   `json:"messages"`
-	Timeout  int           `json:"-"`
+	Model    string      `json:"model"`
+	Messages []aiMessage `json:"messages"`
+	Timeout  int         `json:"-"`
 }
 
 type aiMessage struct {

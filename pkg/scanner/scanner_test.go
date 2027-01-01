@@ -82,6 +82,7 @@ func TestScanDiffCleanCode(t *testing.T) {
 		t.Errorf("expected no findings for clean code, got: %v", findings)
 	}
 }
+
 // ===== H3 non-regression tests =====
 // Each case was a confirmed false negative/positive in the v1.0 audit.
 
